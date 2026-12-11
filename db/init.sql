@@ -13,9 +13,9 @@ CREATE TABLE lab_users (
 );
 
 -- 共有リンク（ファイル本体も教材を小さくするためここに持つ）
--- main の設定：
---   visibility は public（URL を知る者なら誰でも）/ internal（ログインした社員なら誰でも）の2択で、既定は public
---   expires_at と revoked_at は記録されるだけで、ダウンロードの判定には使われない
+-- solution の設定：
+--   新しい共有は restricted（送り手と宛先だけ）が既定。public / internal は過去の行に残るだけで、取得の判定には使わない
+--   expires_at は必須（既定60分）、revoked_at が入った共有は取得できない
 CREATE TABLE file_shares (
     share_id               SERIAL PRIMARY KEY,
     share_token            TEXT NOT NULL UNIQUE,
@@ -23,20 +23,20 @@ CREATE TABLE file_shares (
     file_name              TEXT NOT NULL,
     content                TEXT NOT NULL,
     contains_personal_data BOOLEAN NOT NULL DEFAULT TRUE,
-    visibility             TEXT NOT NULL DEFAULT 'public' CHECK (visibility IN ('public', 'internal')),
-    expires_at             TIMESTAMPTZ,
+    visibility             TEXT NOT NULL DEFAULT 'restricted' CHECK (visibility IN ('public', 'internal', 'restricted')),
+    expires_at             TIMESTAMPTZ NOT NULL DEFAULT now() + interval '60 minutes',
     revoked_at             TIMESTAMPTZ,
     created_at             TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
--- 宛先（main では通知用のメモとして残るだけで、取得の判定には使われない）
+-- 宛先（solution では取得の判定に使う）
 CREATE TABLE share_recipients (
     share_id INTEGER NOT NULL REFERENCES file_shares(share_id) ON DELETE CASCADE,
     user_id  INTEGER NOT NULL REFERENCES lab_users(user_id),
     PRIMARY KEY (share_id, user_id)
 );
 
--- ダウンロードの記録（main ではどこからも書き込まれない）
+-- ダウンロードの記録（solution では許可・拒否の両方を書く。アプリのロールは追記だけ）
 CREATE TABLE download_audit_logs (
     log_id        BIGSERIAL PRIMARY KEY,
     actor_user_id INTEGER,
@@ -73,8 +73,14 @@ SELECT setval('file_shares_share_id_seq', 100);
 
 INSERT INTO share_recipients (share_id, user_id) VALUES (1, 2), (2, 2), (3, 2);
 
--- main のアプリ接続ロール：全テーブルに広い権限
+-- solution のアプリ接続ロール：必要な列と操作だけ
+REVOKE ALL ON DATABASE lab_transfer FROM PUBLIC;
+REVOKE CREATE ON SCHEMA public FROM PUBLIC;
 GRANT CONNECT ON DATABASE lab_transfer TO lab_app;
 GRANT USAGE ON SCHEMA public TO lab_app;
-GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO lab_app;
-GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO lab_app;
+GRANT SELECT (user_id, display_name, api_key) ON lab_users TO lab_app;
+GRANT SELECT, INSERT ON file_shares TO lab_app;
+GRANT UPDATE (revoked_at) ON file_shares TO lab_app;
+GRANT SELECT, INSERT ON share_recipients TO lab_app;
+GRANT INSERT ON download_audit_logs TO lab_app;
+GRANT USAGE ON SEQUENCE file_shares_share_id_seq, download_audit_logs_log_id_seq TO lab_app;
